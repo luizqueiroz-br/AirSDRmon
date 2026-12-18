@@ -1,0 +1,25 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Local config (contains user coordinates & optional WDGWars API key)
+config.json
+config.tmp
+
+# Runtime data & recordings
+data/
+recordings/
+*.db
+*.db-wal
+*.db-shm
+*.wav
+
+# Downloaded native Windows RTL-SDR binaries (fetched by setup_windows.ps1)
+bin/rtlsdr/
+
+# OS files
+.DS_Store
+Thumbs.db

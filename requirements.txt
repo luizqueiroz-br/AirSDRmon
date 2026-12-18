@@ -1,0 +1,9 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+numpy>=2.0.0
+scipy>=1.14.0
+pyrtlsdr>=0.3.0
+pyModeS>=2.17
+pytest>=8.0.0
+httpx>=0.27.0
+gungnir @ https://github.com/Yggdrasil-AI-labs/gungnir/archive/refs/tags/v0.6.2.tar.gz

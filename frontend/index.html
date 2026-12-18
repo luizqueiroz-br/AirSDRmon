@@ -1,0 +1,766 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AirSDRmon — Radar ADS-B & Rádio VHF AM</title>
+  <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="9" opacity="0.35" />
+            <circle cx="12" cy="12" r="5" opacity="0.55" />
+            <path d="M12 12L18 6" stroke-linecap="round" />
+            <circle cx="12" cy="12" r="1.8" fill="currentColor" />
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">AirSDRmon</div>
+          <div class="brand-sub">ADS-B 1090 MHz &bull; VHF AM</div>
+        </div>
+        <span id="connBadge" class="conn-badge conn-off">Offline</span>
+      </div>
+
+      <div class="mode-switcher" role="group" aria-label="Modo de operação">
+        <button class="mode-btn" data-mode="adsb">ADS-B 1090 MHz</button>
+        <button class="mode-btn" data-mode="audio">Rádio VHF AM</button>
+        <button class="mode-btn hidden" id="btnModeDual" data-mode="dual">Dual SDR</button>
+      </div>
+
+      <div class="kpis">
+        <div class="kpi">
+          <span class="kpi-label">Aeronaves</span>
+          <span class="kpi-val" id="kpiAircraft">0</span>
+        </div>
+        <div class="kpi">
+          <span class="kpi-label">Msg/s</span>
+          <span class="kpi-val" id="kpiRate">0.0</span>
+        </div>
+        <div class="kpi">
+          <span class="kpi-label">Alcance</span>
+          <span class="kpi-val" id="kpiRange">0 km</span>
+        </div>
+        <div class="kpi">
+          <span class="kpi-label">VHF</span>
+          <span class="kpi-val mono" id="kpiVhf">118.400</span>
+        </div>
+        <div class="kpi kpi-wx" id="kpiWeatherBox" title="Condição local e avisos regionais INMET (clique para abrir)">
+          <span class="kpi-label">Clima</span>
+          <span class="kpi-val mono" id="kpiWeather">--°C</span>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="btnWdgQuick" class="btn-ghost btn-wdg" title="Abrir integração e envio WDGWars">
+          WDGWars <span id="wdgCountBadge" class="mini-badge">0</span>
+        </button>
+        <button id="btnLocation" class="btn-ghost" title="Abrir todas as configurações do sistema">
+          Configurações
+        </button>
+        <button id="btnDiagnostics" class="btn-ghost" title="Diagnóstico RTL-SDR e guia Zadig">
+          Diagnóstico SDR
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- Left Column: Map + Live Message Console -->
+      <div class="left-column">
+        <section class="map-pane">
+        <div id="map"></div>
+        <canvas id="radarFxCanvas" class="radar-fx-canvas"></canvas>
+
+        <!-- Layer switcher -->
+        <div class="map-controls">
+          <button class="map-layer-btn active" data-layer="dark">Escuro</button>
+          <button class="map-layer-btn" data-layer="streets">Ruas</button>
+          <button class="map-layer-btn" data-layer="sat">Satélite</button>
+          <button class="map-layer-btn" data-layer="grid">Grade</button>
+          <button type="button" id="btnToggleRadarFx" class="map-layer-btn map-fx-btn active" title="Ligar/desligar animações Three.js do radar">Radar FX</button>
+          <button type="button" id="btnWxClouds" class="map-layer-btn map-wx-btn" title="Nuvens em tempo real (Satélite GOES-East IR)">Nuvens</button>
+          <button type="button" id="btnWxRain" class="map-layer-btn map-wx-btn" title="Radar meteorológico de precipitação">Chuva</button>
+          <button type="button" id="btnWxRainPlay" class="map-layer-btn hidden" title="Animar últimos quadros do radar de chuva">&#9654;</button>
+          <button type="button" id="btnWxInmet" class="map-layer-btn map-wx-btn" title="Polígonos de avisos meteorológicos ativos do INMET">INMET <span id="mapInmetBadge" class="mini-badge">0</span></button>
+          <button type="button" id="btnWxAirports" class="map-layer-btn map-wx-btn active" title="Aeroportos do Brasil com METAR e sintonia VHF">Aeroportos</button>
+          <button type="button" id="btnRadarPolar" class="map-layer-btn map-fx-btn" title="Diagrama polar de alcance real da sua antena 1090 MHz">Cobertura</button>
+          <button type="button" id="btnHistoryRoutes" class="map-layer-btn map-hist-btn active" title="Mostrar/ocultar todas as rotas históricas gravadas no mapa">Rotas</button>
+        </div>
+
+        <div id="mapFallbackPill" class="map-fallback-pill hidden"></div>
+
+        <!-- Active smart alerts bar -->
+        <div id="activeAlertsBar" class="alerts-bar hidden"></div>
+
+        <!-- Hardware / worker error banner -->
+        <div id="hwErrorBanner" class="hw-error-banner hidden">
+          <span id="hwErrorText"></span>
+          <button id="btnBannerDiagnostics" class="btn-inline">Diagnóstico SDR</button>
+        </div>
+
+        <!-- Single-dongle VHF banner -->
+        <div id="standbyBanner" class="standby-banner hidden">
+          <strong>Modo Rádio VHF ativo (1 dongle):</strong>
+          O radar exibe as últimas aeronaves detectadas enquanto o RTL-SDR sintoniza áudio VHF AM.
+          <button id="btnBackToAdsb" class="btn-inline">Voltar ao ADS-B</button>
+        </div>
+
+        <!-- Map-pick hint banner -->
+        <div id="pickLocationBanner" class="pick-banner hidden">
+          Clique no mapa para definir a posição da sua antena.
+          <button id="btnCancelPick" class="btn-inline">Cancelar</button>
+        </div>
+
+        <!-- Alert toast -->
+        <div id="toast" class="toast hidden"></div>
+
+        <!-- Aircraft Detail Card -->
+        <div id="aircraftCard" class="aircraft-card hidden">
+          <div class="card-header">
+            <div>
+              <div class="ac-callsign mono" id="cardCallsign">---</div>
+              <div class="ac-icao mono"><span id="cardIcao">ICAO ------</span> <span id="cardMilBadge" class="mil-badge hidden">MIL</span></div>
+              <div class="ac-airline" id="cardAirline"></div>
+            </div>
+            <button id="btnCloseCard" class="btn-icon" aria-label="Fechar">&times;</button>
+          </div>
+          <div class="card-grid">
+            <div class="metric">
+              <span class="m-label">Altitude</span>
+              <span class="m-val mono" id="cardAlt">---</span>
+            </div>
+            <div class="metric">
+              <span class="m-label">Velocidade</span>
+              <span class="m-val mono" id="cardSpeed">---</span>
+            </div>
+            <div class="metric">
+              <span class="m-label">Rumo</span>
+              <span class="m-val mono" id="cardHeading">---</span>
+            </div>
+            <div class="metric">
+              <span class="m-label">Razão Vert.</span>
+              <span class="m-val mono" id="cardVrate">---</span>
+            </div>
+            <div class="metric">
+              <span class="m-label">Distância</span>
+              <span class="m-val mono" id="cardDist">---</span>
+            </div>
+            <div class="metric">
+              <span class="m-label">Azimute</span>
+              <span class="m-val mono" id="cardBearing">---</span>
+            </div>
+            <div class="metric">
+              <span class="m-label">Squawk</span>
+              <span class="m-val mono" id="cardSquawk">---</span>
+            </div>
+            <div class="metric">
+              <span class="m-label">Sinal</span>
+              <span class="m-val mono" id="cardSignal">---</span>
+            </div>
+          </div>
+          <div class="card-footer mono">
+            <span id="cardCoords">--.--, --.--</span>
+            <span id="cardAge">0s atrás</span>
+          </div>
+        </div>
+
+        <!-- Altitude Legend -->
+        <div class="alt-legend">
+          <span class="leg-item"><i style="background:#f59e0b"></i>&lt;5k ft</span>
+          <span class="leg-item"><i style="background:#10b981"></i>5k–15k</span>
+          <span class="leg-item"><i style="background:#38bdf8"></i>15k–30k</span>
+          <span class="leg-item"><i style="background:#a78bfa"></i>&gt;30k ft</span>
+        </div>
+        </section>
+
+        <!-- Live Message Console -->
+        <section id="logConsole" class="log-console">
+          <div class="console-head">
+            <div class="console-title">
+              <strong>Console de Mensagens</strong>
+              <span id="logCount" class="mini-badge">0</span>
+            </div>
+            <div class="console-filters" role="group" aria-label="Filtros do console">
+              <button type="button" class="log-filter-btn active" data-filter="all">Todos</button>
+              <button type="button" class="log-filter-btn" data-filter="adsb">ADS-B</button>
+              <button type="button" class="log-filter-btn" data-filter="vhf">VHF</button>
+              <button type="button" class="log-filter-btn" data-filter="wdg">WDGWars</button>
+              <button type="button" class="log-filter-btn" data-filter="met">Clima</button>
+              <button type="button" class="log-filter-btn" data-filter="sys">Sistema</button>
+            </div>
+            <div class="console-actions">
+              <button type="button" id="btnLogPause" class="log-act-btn">Pausar</button>
+              <button type="button" id="btnLogClear" class="log-act-btn">Limpar</button>
+              <button type="button" id="btnLogToggle" class="log-act-btn">Recolher</button>
+            </div>
+          </div>
+          <div id="logBody" class="console-body mono"></div>
+        </section>
+      </div>
+
+      <!-- Right Sidebar -->
+      <aside class="sidebar">
+        <!-- VHF AM Radio Panel -->
+        <section class="panel radio-panel">
+          <div class="panel-head">
+            <h2>Rádio VHF AM <small>(118–137 MHz)</small></h2>
+            <span id="rxBadge" class="rx-badge">SQUELCH</span>
+          </div>
+
+          <div class="freq-display">
+            <div class="freq-main">
+              <span id="freqValue" class="mono">118.400</span>
+              <span class="freq-unit">MHz</span>
+            </div>
+            <div id="freqLabel" class="freq-label">Sintonia Manual</div>
+          </div>
+
+          <div class="tune-row">
+            <button class="step-btn" data-step="-0.025">-25k</button>
+            <button class="step-btn" data-step="-0.00833">-8.33k</button>
+            <input type="number" id="freqInput" class="freq-input mono" min="118" max="137" step="0.005" value="118.400" />
+            <button class="btn-small" id="btnTuneGo">Ir</button>
+            <button class="step-btn" data-step="0.00833">+8.33k</button>
+            <button class="step-btn" data-step="0.025">+25k</button>
+          </div>
+
+          <div class="audio-cta-row">
+            <button id="btnAudioToggle" class="btn-primary">Ativar Áudio</button>
+            <button id="btnMute" class="btn-small" title="Silenciar">Mudo</button>
+            <label class="toggle-chip" title="Gravar automaticamente transmissões quando o squelch abrir">
+              <input type="checkbox" id="chkAutoRecord" checked />
+              <span>Gravar Auto</span>
+            </label>
+          </div>
+
+          <div class="slider-row">
+            <span class="s-label">Volume</span>
+            <input type="range" id="rngVolume" min="0" max="100" value="80" />
+            <span class="s-val mono" id="valVolume">80%</span>
+          </div>
+
+          <!-- S-Meter -->
+          <div class="smeter-wrap">
+            <div class="smeter-head">
+              <span>Sinal (RSSI)</span>
+              <span class="mono" id="valRssi">-80.0 dBFS</span>
+            </div>
+            <div class="smeter-bar">
+              <div id="smeterFill" class="smeter-fill"></div>
+              <div id="smeterSquelch" class="smeter-marker" title="Limiar de Squelch"></div>
+            </div>
+          </div>
+
+          <div class="slider-row">
+            <span class="s-label">Squelch</span>
+            <input type="range" id="rngSquelch" min="-70" max="0" step="1" value="-35" />
+            <span class="s-val mono" id="valSquelch">-35 dB</span>
+          </div>
+
+          <div class="slider-row">
+            <span class="s-label">Ganho RF</span>
+            <input type="range" id="rngVhfGain" min="0" max="49.6" step="0.5" value="38.6" />
+            <span class="s-val mono" id="valVhfGain">38.6 dB</span>
+          </div>
+
+          <!-- Live RF Spectrum Canvas -->
+          <div class="spectrum-wrap">
+            <canvas id="spectrumCanvas" width="380" height="96"></canvas>
+            <div class="audio-meter">
+              <div id="audioLevelFill" class="audio-meter-fill"></div>
+            </div>
+          </div>
+
+          <!-- Scanner Controls -->
+          <div class="scanner-box">
+            <div class="scanner-head">
+              <button id="btnScanner" class="btn-scanner">Iniciar Scanner</button>
+              <select id="selPreset" class="preset-select" title="Carregar frequências da região">
+                <option value="">Preset Regional...</option>
+                <option value="SP">São Paulo (CGH/GRU)</option>
+                <option value="RJ">Rio de Janeiro (SDU/GIG)</option>
+                <option value="BSB">Brasília (BSB)</option>
+                <option value="CNF">Belo Horizonte (CNF)</option>
+                <option value="CWB">Curitiba (CWB)</option>
+                <option value="POA">Porto Alegre (POA)</option>
+                <option value="GERAL">Geral / Emergência</option>
+              </select>
+            </div>
+
+            <div id="freqList" class="freq-list"></div>
+
+            <form id="addFreqForm" class="add-freq-form">
+              <input type="number" id="newFreqMhz" placeholder="121.500" step="0.005" min="118" max="137" required class="mono" />
+              <input type="text" id="newFreqLabel" placeholder="Nome (ex: Torre)" maxlength="40" required />
+              <button type="submit" class="btn-small">+</button>
+            </form>
+          </div>
+        </section>
+
+        <!-- Bottom Tabs: Aeronaves / Gravações -->
+        <section class="panel tabs-panel">
+          <div class="tab-bar">
+            <button class="tab-btn active" data-tab="aircraft">
+              Aeronaves (<span id="tabAircraftCount">0</span>)
+            </button>
+            <button class="tab-btn" data-tab="history">
+              Histórico (<span id="tabHistCount">0</span>)
+            </button>
+            <button class="tab-btn" data-tab="inmet">
+              INMET (<span id="tabInmetCount">0</span>)
+            </button>
+            <button class="tab-btn" data-tab="recordings">
+              Gravações (<span id="tabRecCount">0</span>)
+            </button>
+          </div>
+
+          <div id="tabAircraft" class="tab-content active">
+            <div class="table-scroll">
+              <table class="ac-table">
+                <thead>
+                  <tr>
+                    <th>Voo / ICAO</th>
+                    <th>Alt (ft)</th>
+                    <th>Vel (kt)</th>
+                    <th>Dist</th>
+                    <th>Idade</th>
+                  </tr>
+                </thead>
+                <tbody id="acTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="tabHistory" class="tab-content">
+            <div class="hist-toolbar">
+              <label class="toggle-chip" title="Registrar automaticamente todas as aeronaves e rotas no banco local">
+                <input type="checkbox" id="chkHistLogQuick" checked />
+                <span>Gravar Rotas</span>
+              </label>
+              <label class="toggle-chip" title="Desenhar rotas históricas no mapa">
+                <input type="checkbox" id="chkHistShowQuick" checked />
+                <span>No Mapa</span>
+              </label>
+              <a class="btn-small" href="/api/history/export" style="text-decoration:none;">GeoJSON</a>
+              <button type="button" id="btnHistClear" class="btn-small" title="Apagar todo o histórico">Limpar</button>
+            </div>
+            <div style="padding:0 8px 6px;">
+              <input type="text" id="inpHistSearch" class="hist-search" placeholder="Filtrar callsign, ICAO ou companhia..." />
+            </div>
+            <div id="histList" class="hist-list"></div>
+          </div>
+
+          <div id="tabInmet" class="tab-content">
+            <div id="wxLocalBox" class="wx-local-card">
+              <div>
+                <div class="wx-local-title">Clima na Antena</div>
+                <div id="wxLocalStats" class="wx-local-stats mono">Aguardando atualização...</div>
+              </div>
+              <button type="button" id="btnWxRefreshSide" class="btn-small">Atualizar</button>
+            </div>
+            <div id="inmetList" class="inmet-list"></div>
+          </div>
+
+          <div id="tabRecordings" class="tab-content">
+            <div id="recList" class="rec-list"></div>
+          </div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Unified Settings Modal -->
+  <div id="modalLocation" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="locTitle">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h3 id="locTitle">Configurações</h3>
+        <button class="btn-icon modal-close" data-close="modalLocation">&times;</button>
+      </div>
+      <div class="settings-tabs">
+        <button type="button" class="stab-btn active" data-stab="adsb">Antena &amp; ADS-B</button>
+        <button type="button" class="stab-btn" data-stab="vhf">Rádio VHF &amp; Scanner</button>
+        <button type="button" class="stab-btn" data-stab="radar">Radar &amp; Animações</button>
+        <button type="button" class="stab-btn" data-stab="weather">Clima &amp; INMET</button>
+        <button type="button" class="stab-btn" data-stab="alerts">Alertas</button>
+        <button type="button" class="stab-btn" data-stab="wdgwars">WDGWars</button>
+      </div>
+      <div class="modal-body">
+        <!-- Tab: Antena & ADS-B -->
+        <div id="stab-adsb" class="stab-content active">
+          <p class="muted">
+            Usada como centro do radar, referência CPR local (ADS-B) e cálculo de distância/azimute.
+          </p>
+          <div class="form-row-2">
+            <label>
+              Latitude
+              <input type="number" id="inpHomeLat" step="0.0001" class="mono" />
+            </label>
+            <label>
+              Longitude
+              <input type="number" id="inpHomeLon" step="0.0001" class="mono" />
+            </label>
+          </div>
+          <div class="btn-row">
+            <button type="button" id="btnUseGps" class="btn-small">Usar GPS do Navegador</button>
+            <button type="button" id="btnPickMap" class="btn-small">Clicar no Mapa</button>
+          </div>
+          <div class="divider"></div>
+          <div class="form-row-2">
+            <label>
+              Ganho ADS-B (dB)
+              <input type="number" id="inpAdsbGain" step="0.5" min="0" max="49.6" class="mono" />
+            </label>
+            <label>
+              Expiração no radar (s)
+              <input type="number" id="inpStaleTimeout" min="10" max="1800" class="mono" />
+            </label>
+          </div>
+          <div class="form-row-2">
+            <label>
+              Retenção no modo VHF (s)
+              <input type="number" id="inpHoldAudio" min="10" max="3600" class="mono" />
+            </label>
+            <label>
+              Host TCP dump1090
+              <input type="text" id="inpTcpHost" placeholder="127.0.0.1" class="mono" />
+            </label>
+          </div>
+          <div class="form-row-2">
+            <label>
+              Porta TCP dump1090
+              <input type="number" id="inpTcpPort" min="1" max="65535" class="mono" />
+            </label>
+            <div style="display:flex;align-items:flex-end;">
+              <button type="button" id="btnConnectTcp" class="btn-small" style="width:100%;">Conectar Feed TCP</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab: Rádio VHF & Scanner -->
+        <div id="stab-vhf" class="stab-content">
+          <div class="form-row-2">
+            <label>
+              Ganho VHF (dB)
+              <input type="number" id="inpCfgVhfGain" step="0.5" min="0" max="49.6" class="mono" />
+            </label>
+            <label>
+              Squelch (dBFS)
+              <input type="number" id="inpCfgSquelch" step="1" min="-90" max="0" class="mono" />
+            </label>
+          </div>
+          <div class="form-row-2">
+            <label>
+              Passo de sintonia padrão
+              <select id="selCfgStep" class="preset-select" style="padding:6px 8px;">
+                <option value="25">25 kHz</option>
+                <option value="8.33">8.33 kHz</option>
+              </select>
+            </label>
+            <label>
+              Tempo por canal no scanner (ms)
+              <input type="number" id="inpDwellMs" step="50" min="150" max="5000" class="mono" />
+            </label>
+          </div>
+          <div class="form-row-2">
+            <label>
+              Espera pós-transmissão (s)
+              <input type="number" id="inpScanHoldSec" step="0.5" min="0" max="30" class="mono" />
+            </label>
+            <div style="display:flex;align-items:flex-end;">
+              <label class="toggle-chip" style="width:100%;justify-content:center;padding:7px;">
+                <input type="checkbox" id="chkCfgAutoRecord" />
+                <span>Gravar transmissões (.wav)</span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab: Radar & Animações -->
+        <div id="stab-radar" class="stab-content">
+          <p class="muted">
+            Efeitos visuais WebGL (<strong>Three.js</strong>) inspirados em radares ATC reais: varredura
+            com rastro de fósforo, eco nas aeronaves, vetores de 1 minuto e movimento interpolado em 60 FPS.
+          </p>
+          <div class="form-row-2">
+            <label class="check-row">
+              <input type="checkbox" id="chkRadarFx" checked />
+              <span>Ativar efeitos Three.js</span>
+            </label>
+            <label class="check-row">
+              <input type="checkbox" id="chkRadarSweep" checked />
+              <span>Feixe de varredura</span>
+            </label>
+          </div>
+          <div class="form-row-2">
+            <label class="check-row">
+              <input type="checkbox" id="chkRadarPing" checked />
+              <span>Eco / pulso nas aeronaves</span>
+            </label>
+            <label class="check-row">
+              <input type="checkbox" id="chkRadarVector" checked />
+              <span>Vetor de trajetória (1 min)</span>
+            </label>
+          </div>
+          <div class="form-row-2">
+            <label class="check-row">
+              <input type="checkbox" id="chkRadarSmooth" checked />
+              <span>Movimento suave (60 FPS)</span>
+            </label>
+            <label>
+              Velocidade do radar (RPM)
+              <input type="number" id="inpRadarRpm" step="0.5" min="2" max="20" value="6" class="mono" />
+            </label>
+          </div>
+          <label class="field-full">
+            Tema de cor do radar
+            <select id="selRadarTheme" class="preset-select" style="padding:6px 8px;">
+              <option value="cyan">ATC Moderno (Ciano)</option>
+              <option value="green">Fósforo Radar P39 (Verde)</option>
+              <option value="amber">Cockpit Âmbar (Dourado)</option>
+            </select>
+          </label>
+          <div class="form-row-2">
+            <label class="check-row">
+              <input type="checkbox" id="chkRadarPolar" />
+              <span>Diagrama polar de alcance real</span>
+            </label>
+            <button type="button" id="btnResetPolar" class="btn-small">Resetar Cobertura Polar</button>
+          </div>
+          <div class="divider"></div>
+          <div class="form-row-2">
+            <label class="check-row">
+              <input type="checkbox" id="chkHistLog" checked />
+              <span>Gravar histórico e rotas (SQLite)</span>
+            </label>
+            <label class="check-row">
+              <input type="checkbox" id="chkHistShow" checked />
+              <span>Desenhar rotas históricas no mapa</span>
+            </label>
+          </div>
+          <label class="field-full">
+            Máximo de rotas históricas exibidas
+            <input type="number" id="inpHistMax" min="10" max="500" value="100" class="mono" />
+          </label>
+        </div>
+
+        <!-- Tab: Clima & INMET -->
+        <div id="stab-weather" class="stab-content">
+          <p class="muted">
+            Integra avisos oficiais do <strong>INMET</strong> (<code>apiprevmet3.inmet.gov.br</code>),
+            nuvens reais do satélite <strong>GOES-East (IR Band 13)</strong>, radar de precipitação
+            <strong>RainViewer</strong> e condições locais (vento, nuvens e QNH via Open-Meteo).
+          </p>
+          <div class="form-row-2">
+            <label class="check-row">
+              <input type="checkbox" id="chkWxEnabled" checked />
+              <span>Ativar meteorologia e avisos</span>
+            </label>
+            <label>
+              Atualização (minutos)
+              <input type="number" id="inpWxRefresh" min="5" max="60" value="10" class="mono" />
+            </label>
+          </div>
+          <div class="form-row-2">
+            <label class="check-row">
+              <input type="checkbox" id="chkWxClouds" />
+              <span>Nuvens (GOES-East IR)</span>
+            </label>
+            <label>
+              Opacidade nuvens (%)
+              <input type="number" id="inpWxCloudsOp" min="10" max="100" value="45" class="mono" />
+            </label>
+          </div>
+          <div class="form-row-2">
+            <label class="check-row">
+              <input type="checkbox" id="chkWxRain" checked />
+              <span>Radar de chuva</span>
+            </label>
+            <label>
+              Opacidade radar (%)
+              <input type="number" id="inpWxRainOp" min="10" max="100" value="55" class="mono" />
+            </label>
+          </div>
+          <div class="form-row-2">
+            <label class="check-row">
+              <input type="checkbox" id="chkWxInmet" checked />
+              <span>Polígonos INMET no mapa</span>
+            </label>
+            <label class="check-row">
+              <input type="checkbox" id="chkWxFuture" checked />
+              <span>Incluir avisos futuros</span>
+            </label>
+          </div>
+          <div class="form-row-2">
+            <label class="check-row">
+              <input type="checkbox" id="chkWxRegionalOnly" />
+              <span>Somente avisos próximos</span>
+            </label>
+            <label>
+              Raio regional (km)
+              <input type="number" id="inpWxRadiusKm" min="50" max="1000" value="250" class="mono" />
+            </label>
+          </div>
+          <label class="check-row">
+            <input type="checkbox" id="chkWxAirports" checked />
+            <span>Mostrar aeroportos do Brasil e METAR no mapa</span>
+          </label>
+          <div class="btn-row">
+            <button type="button" id="btnWxRefreshNow" class="btn-primary">Atualizar Clima &amp; INMET Agora</button>
+          </div>
+        </div>
+
+        <!-- Tab: Alertas -->
+        <div id="stab-alerts" class="stab-content">
+          <p class="muted">
+            Monitoramento automático de emergências (Squawk <strong>7700 / 7600 / 7500</strong> via Mode-S DF5),
+            proximidade/baixa altitude e tráfego militar/governamental.
+          </p>
+          <div class="form-row-2">
+            <label class="check-row">
+              <input type="checkbox" id="chkAlertEmerg" checked />
+              <span>Emergência (7700 / 7600 / 7500)</span>
+            </label>
+            <label class="check-row">
+              <input type="checkbox" id="chkAlertMil" checked />
+              <span>Aeronaves militares / GOV</span>
+            </label>
+          </div>
+          <div class="form-row-2">
+            <label class="check-row">
+              <input type="checkbox" id="chkAlertProx" checked />
+              <span>Alerta de proximidade</span>
+            </label>
+            <label class="check-row">
+              <input type="checkbox" id="chkAlertSound" checked />
+              <span>Alerta sonoro no navegador</span>
+            </label>
+          </div>
+          <div class="form-row-2">
+            <label>
+              Raio de proximidade (km)
+              <input type="number" id="inpAlertProxKm" step="1" min="1" max="200" value="15" class="mono" />
+            </label>
+            <label>
+              Altitude máxima (ft)
+              <input type="number" id="inpAlertProxAlt" step="500" min="500" max="45000" value="5000" class="mono" />
+            </label>
+          </div>
+        </div>
+
+        <!-- Tab: WDGWars -->
+        <div id="stab-wdgwars" class="stab-content">
+          <p class="muted">
+            Envia apenas aeronaves ADS-B reais captadas pelo seu RTL-SDR usando o protocolo oficial
+            assinado via HMAC (<code>gungnir</code>). Obtenha sua chave em <strong>wdgwars.pl → Perfil → API Key</strong>.
+          </p>
+          <label class="field-full">
+            API Key do WDGWars
+            <div class="input-with-btn">
+              <input type="password" id="inpWdgKey" placeholder="Cole sua API Key aqui" autocomplete="off" class="mono" />
+              <button type="button" id="btnToggleWdgKey" class="btn-small">Mostrar</button>
+              <button type="button" id="btnTestWdgKey" class="btn-small">Testar Chave</button>
+            </div>
+          </label>
+          <label class="field-full">
+            URL do Endpoint
+            <input type="text" id="inpWdgUrl" value="https://wdgwars.pl/endpoint/upload/" class="mono" />
+          </label>
+          <div class="form-row-2">
+            <label class="check-row">
+              <input type="checkbox" id="chkWdgAuto" />
+              <span>Envio automático (Auto-Upload)</span>
+            </label>
+            <label>
+              Intervalo (minutos)
+              <input type="number" id="inpWdgInterval" min="1" max="120" value="5" class="mono" />
+            </label>
+          </div>
+          <label class="check-row">
+            <input type="checkbox" id="chkWdgSkip" checked />
+            <span>Ignorar aeronaves já enviadas (skip_unchanged)</span>
+          </label>
+
+          <div class="diag-box">
+            <div class="wdg-status-row">
+              <span class="m-label">Sessão atual: <strong id="wdgSessCount" class="mono">0</strong> aeronave(s) com posição</span>
+              <span class="m-label">Total enviado: <strong id="wdgTotalSent" class="mono">0</strong></span>
+            </div>
+            <div id="wdgLastMsg" class="diag-sub" style="margin-top:4px;">Nenhum envio realizado nesta sessão.</div>
+          </div>
+
+          <div class="btn-row">
+            <button type="button" id="btnWdgSend" class="btn-primary">Enviar Agora</button>
+            <button type="button" id="btnWdgDryRun" class="btn-small">Simular (Dry-Run)</button>
+            <a id="btnWdgExport" class="btn-small" href="/api/wdgwars/export" style="text-decoration:none;display:inline-flex;align-items:center;">Baixar .wdgwars.json</a>
+            <button type="button" id="btnWdgResetHolds" class="btn-small">Resetar histórico</button>
+            <button type="button" id="btnWdgClearSess" class="btn-small">Limpar Sessão</button>
+          </div>
+        </div>
+
+        <div class="divider"></div>
+        <div class="btn-row right">
+          <button type="button" class="btn-ghost modal-close" data-close="modalLocation">Fechar</button>
+          <button type="button" id="btnSaveLocation" class="btn-primary">Salvar Configurações</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Diagnostics Modal -->
+  <div id="modalDiagnostics" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="diagTitle">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h3 id="diagTitle">Diagnóstico RTL-SDR &amp; Guia Windows</h3>
+        <button class="btn-icon modal-close" data-close="modalDiagnostics">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="diag-grid">
+          <div class="diag-box">
+            <span class="m-label">Biblioteca librtlsdr</span>
+            <div id="diagDllStatus" class="diag-val">Verificando...</div>
+            <div id="diagDllPath" class="diag-sub mono"></div>
+          </div>
+          <div class="diag-box">
+            <span class="m-label">Dongles USB Detectados</span>
+            <div id="diagDevCount" class="diag-val">0</div>
+            <div id="diagDevList" class="diag-sub mono"></div>
+          </div>
+        </div>
+
+        <div class="btn-row">
+          <button id="btnRescanUsb" class="btn-primary">Re-escanear USB</button>
+          <button id="btnTryTcp" class="btn-small">Usar Feed TCP dump1090</button>
+        </div>
+
+        <div class="divider"></div>
+        <div class="zadig-guide">
+          <h4>Primeira vez com o RTL-SDR no Windows? (Driver Zadig WinUSB)</h4>
+          <ol>
+            <li>Conecte o dongle RTL-SDR na porta USB.</li>
+            <li>Baixe e abra o <strong>Zadig</strong> (zadig.akeo.ie) como Administrador.</li>
+            <li>No menu <em>Options</em>, marque <strong>List All Devices</strong>.</li>
+            <li>Selecione <strong>Bulk-In, Interface (Interface 0)</strong> (ou <em>RTL2838UHIDIR</em>).</li>
+            <li>Escolha <strong>WinUSB</strong> como driver alvo e clique em <strong>Replace Driver</strong>.</li>
+            <li>Volte aqui e clique em <strong>Re-escanear USB</strong>.</li>
+          </ol>
+          <p class="muted">
+            Nota: com 1 dongle RTL-SDR, não é possível sintonizar 1090 MHz (ADS-B) e 118–137 MHz (VHF) ao mesmo tempo.
+            Use os botões no topo para alternar; o app libera o USB com segurança automaticamente.
+          </p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/vendor/leaflet/leaflet.js"></script>
+  <script src="/static/vendor/three/three.min.js"></script>
+  <script src="/static/radar-fx.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
